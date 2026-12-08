@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       datasets:
-        description: 'Which data to update. "stats" needs current pbp and play stats in the releases.'
+        description: 'Which data to update. "stats" needs current pbp and play stats in the releases. "gbs" goes to a private release.'
         required: true
         default: 'all'
         type: choice
@@ -23,6 +23,7 @@ on:
           - pbp
           - pbp_stats
           - stats
+          - gbs
       season_rebuild:
         description: 'Rebuild Season (9999 defaults to latest season). Do multiple seasons comma separated, e.g. 2017,2019,2021'
         required: false
@@ -50,6 +51,7 @@ jobs:
       seasons: ${{ steps.seasons.outputs.seasons }}
       pbp_types: ${{ steps.datasets.outputs.pbp_types }}
       run_stats: ${{ steps.datasets.outputs.run_stats }}
+      run_gbs: ${{ steps.datasets.outputs.run_gbs }}
       releases: ${{ steps.datasets.outputs.releases }}
       started_at: ${{ steps.datasets.outputs.started_at }}
     steps:
@@ -71,11 +73,12 @@ jobs:
           echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
           # "owner/repo tag" of every release this run writes to, for the
-          # upload_timestamps job
+          # upload_timestamps job. The private gbs release has no timestamps.
+          run_gbs=false
           case "$DATASETS" in
             # pbp and pbp_stats share one job per season so the raw game
             # files are downloaded only once
-            all)       pbp_types='["pbp,pbp_stats"]'; run_stats=true
+            all)       pbp_types='["pbp,pbp_stats"]'; run_stats=true; run_gbs=true
                        releases=("nflverse/nflverse-data pbp" "nflverse/nflverse-pbp playstats"
                                  "nflverse/nflverse-data stats_player" "nflverse/nflverse-data stats_team") ;;
             pbp)       pbp_types='["pbp"]';           run_stats=false
@@ -84,13 +87,16 @@ jobs:
                        releases=("nflverse/nflverse-pbp playstats") ;;
             stats)     pbp_types='[]';                run_stats=true
                        releases=("nflverse/nflverse-data stats_player" "nflverse/nflverse-data stats_team") ;;
+            gbs)       pbp_types='[]';                run_stats=false; run_gbs=true
+                       releases=() ;;
             *) echo "::error::Unknown datasets value '$DATASETS'"; exit 1 ;;
           esac
 
-          echo "pbp jobs: $pbp_types | stats: $run_stats"
+          echo "pbp jobs: $pbp_types | stats: $run_stats | gbs: $run_gbs"
           {
             echo "pbp_types=$pbp_types"
             echo "run_stats=$run_stats"
+            echo "run_gbs=$run_gbs"
             echo "releases<<RELEASES_EOF"
             printf '%s\n' "${releases[@]}"
             echo "RELEASES_EOF"
@@ -183,6 +189,52 @@ jobs:
         run: Rscript -e 'source("exec/update_data.R")'
         env:
           # used by the gh cli for release uploads
+          GH_TOKEN: ${{ steps.upload-token.outputs.token }}
+
+  # gbs go to a private release of nflapi and need no other data of this run
+  update_gbs:
+    needs: pbp_setup
+    if: needs.pbp_setup.outputs.run_gbs == 'true'
+    name: Update ${{ matrix.season }} ${{ matrix.type }}
+    runs-on: ubuntu-latest
+    # R + all dependencies preinstalled, see https://github.com/nflverse/actions
+    container: ghcr.io/nflverse/r-runner:latest
+    strategy:
+      fail-fast: false
+      # Each job queries its season's files 10 at a time. Keep the total load
+      # on the source moderate during a full rebuild.
+      max-parallel: 4
+      matrix:
+        season: ${{ fromJson(needs.pbp_setup.outputs.seasons) }}
+        type: ["gbs"]
+    env:
+      NFLVERSE_UPDATE_SEASON: ${{ matrix.season }}
+      NFLVERSE_UPDATE_TYPE: ${{ matrix.type }}
+    steps:
+      # read-only, for installing the private nflapi
+      - id: read-token
+        uses: nflverse/actions/app-token@v1
+        with:
+          client-id: ${{ vars.NFLVERSE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NFLVERSE_APP_PRIVATE_KEY }}
+          repositories: nflapi
+      - uses: nflverse/actions/setup@v1
+        with:
+          packages: nflverse/nflapi nflverse/nflreadr nflverse/nflverse-data
+          github-pat: ${{ steps.read-token.outputs.token }}
+      # write access to the releases of nflapi only. Minted after setup, which
+      # installs unpinned GitHub code.
+      - id: upload-token
+        uses: nflverse/actions/app-token@v1
+        with:
+          client-id: ${{ vars.NFLVERSE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NFLVERSE_APP_PRIVATE_KEY }}
+          repositories: nflapi
+          contents: write
+      - name: Release ${{ matrix.type }}
+        run: Rscript -e 'source("exec/update_data.R")'
+        env:
+          # used by the gh cli to read and upload the stored season
           GH_TOKEN: ${{ steps.upload-token.outputs.token }}
 
   # Upload timestamp.txt and timestamp.json once per release instead of once per
