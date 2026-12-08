@@ -5,11 +5,12 @@ types <- Sys.getenv("NFLVERSE_UPDATE_TYPE", unset = NA_character_) |>
   strsplit(",", fixed = TRUE) |>
   unlist() |>
   trimws()
-invalid <- setdiff(types, c("pbp", "pbp_stats", "stats"))
+allowed <- c("pbp", "pbp_stats", "stats", "gbs")
+invalid <- setdiff(types, allowed)
 if (length(invalid) > 0 || length(types) == 0) {
   cli::cli_abort(
     "Invalid {.envvar NFLVERSE_UPDATE_TYPE}: {.val {invalid}}. \\
-    Allowed: {.val {c('pbp', 'pbp_stats', 'stats')}}"
+    Allowed: {.val {allowed}}"
   )
 }
 
@@ -21,11 +22,13 @@ source("R/raw_pbp.R")
 source("R/update_pbp.R")
 source("R/update_playstats.R")
 source("R/update_stats.R")
+source("R/update_gbs.R")
 
 releases <- list(
   "pbp" = release_pbp,
   "pbp_stats" = release_pbp_stats,
-  "stats" = release_stats
+  "stats" = release_stats,
+  "gbs" = release_gbs
 )
 
 # Run every type even if an earlier one fails, then fail the job at the end
