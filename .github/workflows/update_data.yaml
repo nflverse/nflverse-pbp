@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       datasets:
-        description: 'Which data to update. "stats" needs current pbp and play stats in the releases. "gbs" goes to a private release.'
+        description: 'Which data to update. "stats" needs current pbp and play stats in the releases. "gbs" goes to a private release, and updates the snap counts of seasons with new gbs. "snaps" builds the snap counts from the stored gbs.'
         required: true
         default: 'all'
         type: choice
@@ -24,6 +24,7 @@ on:
           - pbp_stats
           - stats
           - gbs
+          - snaps
       season_rebuild:
         description: 'Rebuild Season (9999 defaults to latest season). Do multiple seasons comma separated, e.g. 2017,2019,2021'
         required: false
@@ -52,6 +53,7 @@ jobs:
       pbp_types: ${{ steps.datasets.outputs.pbp_types }}
       run_stats: ${{ steps.datasets.outputs.run_stats }}
       run_gbs: ${{ steps.datasets.outputs.run_gbs }}
+      run_snaps: ${{ steps.datasets.outputs.run_snaps }}
       releases: ${{ steps.datasets.outputs.releases }}
       started_at: ${{ steps.datasets.outputs.started_at }}
     steps:
@@ -73,12 +75,16 @@ jobs:
           echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
           # "owner/repo tag" of every release this run writes to, for the
-          # upload_timestamps job. The private gbs release has no timestamps.
+          # upload_timestamps job. The private gbs release has no timestamps,
+          # and the snap counts from gbs keep the timestamp of the PFR ones.
           run_gbs=false
+          # snap counts: "changed" for the seasons with new gbs, "all" for
+          # every season of the run
+          run_snaps=false
           case "$DATASETS" in
             # pbp and pbp_stats share one job per season so the raw game
             # files are downloaded only once
-            all)       pbp_types='["pbp,pbp_stats"]'; run_stats=true; run_gbs=true
+            all)       pbp_types='["pbp,pbp_stats"]'; run_stats=true; run_gbs=true; run_snaps=changed
                        releases=("nflverse/nflverse-data pbp" "nflverse/nflverse-pbp playstats"
                                  "nflverse/nflverse-data stats_player" "nflverse/nflverse-data stats_team") ;;
             pbp)       pbp_types='["pbp"]';           run_stats=false
@@ -87,16 +93,19 @@ jobs:
                        releases=("nflverse/nflverse-pbp playstats") ;;
             stats)     pbp_types='[]';                run_stats=true
                        releases=("nflverse/nflverse-data stats_player" "nflverse/nflverse-data stats_team") ;;
-            gbs)       pbp_types='[]';                run_stats=false; run_gbs=true
+            gbs)       pbp_types='[]';                run_stats=false; run_gbs=true; run_snaps=changed
+                       releases=() ;;
+            snaps)     pbp_types='[]';                run_stats=false; run_snaps=all
                        releases=() ;;
             *) echo "::error::Unknown datasets value '$DATASETS'"; exit 1 ;;
           esac
 
-          echo "pbp jobs: $pbp_types | stats: $run_stats | gbs: $run_gbs"
+          echo "pbp jobs: $pbp_types | stats: $run_stats | gbs: $run_gbs | snaps: $run_snaps"
           {
             echo "pbp_types=$pbp_types"
             echo "run_stats=$run_stats"
             echo "run_gbs=$run_gbs"
+            echo "run_snaps=$run_snaps"
             echo "releases<<RELEASES_EOF"
             printf '%s\n' "${releases[@]}"
             echo "RELEASES_EOF"
@@ -210,6 +219,8 @@ jobs:
     env:
       NFLVERSE_UPDATE_SEASON: ${{ matrix.season }}
       NFLVERSE_UPDATE_TYPE: ${{ matrix.type }}
+      # gets an empty file named after the season if its gbs changed
+      NFLVERSE_GBS_UPDATED_DIR: gbs_updated
     steps:
       # read-only, for installing the private nflapi
       - id: read-token
@@ -235,6 +246,97 @@ jobs:
         run: Rscript -e 'source("exec/update_data.R")'
         env:
           # used by the gh cli to read and upload the stored season
+          GH_TOKEN: ${{ steps.upload-token.outputs.token }}
+      # Tells the snaps jobs that the season has new gbs. Only the empty marker
+      # file, never gbs: artifacts of this public repo are public. Also after a
+      # failed release step, which can have uploaded some games.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: gbs-updated-${{ matrix.season }}
+          path: gbs_updated/
+          if-no-files-found: ignore
+          retention-days: 1
+
+  # The seasons whose snap counts get built: those with new gbs in this run, or
+  # every season of the run for datasets == "snaps". Snap counts start in 2012.
+  snaps_setup:
+    needs: [pbp_setup, update_gbs]
+    if: >-
+      !cancelled() &&
+      needs.pbp_setup.result == 'success' &&
+      needs.pbp_setup.outputs.run_snaps != 'false'
+    runs-on: ubuntu-latest
+    outputs:
+      seasons: ${{ steps.seasons.outputs.seasons }}
+    steps:
+      - if: needs.pbp_setup.outputs.run_snaps == 'changed'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: gbs-updated-*
+          path: gbs_updated
+          merge-multiple: true
+      - id: seasons
+        env:
+          RUN_SNAPS: ${{ needs.pbp_setup.outputs.run_snaps }}
+          SEASONS: ${{ needs.pbp_setup.outputs.seasons }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN_SNAPS" == "all" ]; then
+            seasons=$(jq -c '[.[] | select(. >= 2012)]' <<< "$SEASONS")
+          else
+            mkdir -p gbs_updated
+            seasons=$(ls gbs_updated | jq -R 'tonumber' | jq -sc '[.[] | select(. >= 2012)] | sort')
+          fi
+          echo "snap counts of seasons: $seasons"
+          echo "seasons=$seasons" >> "$GITHUB_OUTPUT"
+
+  update_snaps:
+    needs: snaps_setup
+    if: >-
+      !cancelled() &&
+      needs.snaps_setup.result == 'success' &&
+      needs.snaps_setup.outputs.seasons != '[]'
+    name: Update ${{ matrix.season }} ${{ matrix.type }}
+    runs-on: ubuntu-latest
+    # R + all dependencies preinstalled, see https://github.com/nflverse/actions
+    container: ghcr.io/nflverse/r-runner:latest
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        season: ${{ fromJson(needs.snaps_setup.outputs.seasons) }}
+        type: ["snaps"]
+    env:
+      NFLVERSE_UPDATE_SEASON: ${{ matrix.season }}
+      NFLVERSE_UPDATE_TYPE: ${{ matrix.type }}
+    steps:
+      # read-only, for installing the private nflapi and reading the stored gbs
+      - id: read-token
+        uses: nflverse/actions/app-token@v1
+        with:
+          client-id: ${{ vars.NFLVERSE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NFLVERSE_APP_PRIVATE_KEY }}
+          repositories: nflapi
+      - uses: nflverse/actions/setup@v1
+        with:
+          packages: nflverse/nflapi nflverse/nflreadr nflverse/nflverse-data
+          github-pat: ${{ steps.read-token.outputs.token }}
+      # write access to the releases of nflverse-data only. Minted after setup,
+      # which installs unpinned GitHub code.
+      - id: upload-token
+        uses: nflverse/actions/app-token@v1
+        with:
+          client-id: ${{ vars.NFLVERSE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.NFLVERSE_APP_PRIVATE_KEY }}
+          repositories: nflverse-data
+          contents: write
+      - name: Release ${{ matrix.type }}
+        run: Rscript -e 'source("exec/update_data.R")'
+        env:
+          # nflapi_gbs_stored() reads the gbs with GITHUB_PAT
+          GITHUB_PAT: ${{ steps.read-token.outputs.token }}
+          # used by the gh cli for release uploads
           GH_TOKEN: ${{ steps.upload-token.outputs.token }}
 
   # Upload timestamp.txt and timestamp.json once per release instead of once per
