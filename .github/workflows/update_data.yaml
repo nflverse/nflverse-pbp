@@ -1,16 +1,7 @@
+# Started by guga31bb's crontab via workflow_dispatch, in New York time
+# (schedule: https://status.nflverse.com). A GitHub schedule here would run
+# every update twice.
 on:
-  schedule:
-  # Every day at 9:00 UTC/5:00 ET
-   - cron:  '3 9 * 1,2,9-12 *'
-  # TNF 5:30 AM UTC / 12:30 AM ET
-   - cron:  '33 5 * 1,2,9-12 5'
-  # Early window: 10:00 PM UTC / 5:00 PM ET
-   - cron:  '3 22 * 1,2,9-12 0'
-  # Late window: 0:00 UTC / 8:00 ET
-   - cron:  '7 0 * 1,2,9-12 1'
-  # SNF/MNF: 5:30 UTC / 12:30 ET
-   - cron:  '33 5 * 1,2,9-12 1'
-   - cron:  '33 5 * 1,2,9-12 2'
   workflow_dispatch:
     inputs:
       datasets:
