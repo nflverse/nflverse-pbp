@@ -65,12 +65,16 @@ release_stats <- function(season){
   )
   attr(stats_post_player, "nflfastR_version") <- as.character(packageVersion("nflfastR"))
 
-  stats_regpost_player <- nflfastR::calculate_stats(
-    seasons = season,
-    summary_level = "season",
-    stat_type = "player",
-    season_type = "REG+POST"
-  )
+  stats_regpost_player <- if (nrow(stats_post_player) == 0L) {
+    stats_reg_player
+  } else {
+    nflfastR::calculate_stats(
+      seasons = season,
+      summary_level = "season",
+      stat_type = "player",
+      season_type = "REG+POST"
+    )
+  }
   attr(stats_regpost_player, "nflfastR_version") <- as.character(packageVersion("nflfastR"))
 
   cli::cli_progress_done()
@@ -128,12 +132,16 @@ release_stats <- function(season){
   )
   attr(stats_post_team, "nflfastR_version") <- as.character(packageVersion("nflfastR"))
 
-  stats_regpost_team <- nflfastR::calculate_stats(
-    seasons = season,
-    summary_level = "season",
-    stat_type = "team",
-    season_type = "REG+POST"
-  )
+  stats_regpost_team <- if (nrow(stats_post_team) == 0L) {
+    stats_reg_team
+  } else {
+    nflfastR::calculate_stats(
+      seasons = season,
+      summary_level = "season",
+      stat_type = "team",
+      season_type = "REG+POST"
+    )
+  }
   attr(stats_regpost_team, "nflfastR_version") <- as.character(packageVersion("nflfastR"))
 
   cli::cli_progress_done()
